@@ -1,0 +1,163 @@
+name: build kernelsu for miro
+
+# 为 Redmi K80 Pro（miro / 6.6.118-android15-8 / android15-6.6 KMI）构建
+#   dist/kernelsu-miro.ko   内核模块本体（供审计）
+#   dist/ksud-miro          已把上面那个模块内嵌进去的 ksud
+#
+# 为什么必须重新编 ksud：ksud late-load 加载的是**编译期内嵌**的
+# userspace/ksud/bin/aarch64/<kmi>_kernelsu.ko，不接受外部文件。官方 release
+# 的 ksud 内嵌的是通用 6.6.127 模块，在带 modversions 的内核上会半加载。
+#
+# 为什么必须清空 Module.symvers：见 scripts/build-ddk-module.sh 文件头。
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_release:
+        description: "目标内核的精确 uname -r"
+        required: true
+        default: "6.6.118-android15-8-gf72a02f47f4b-abogki551678766-4k"
+
+env:
+  KMI: android15-6.6
+  DDK_IMAGE: ghcr.io/ylarod/ddk-min:android15-6.6-20260313
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # KSU_VERSION = 30000 + 提交数，且值必须 >= manager 的
+      # MINIMAL_SUPPORTED_KERNEL(32513)，否则设备上会被拒。
+      # 所以不能浅克隆 —— 浅克隆数出来是 1。
+      - name: Clone KernelSU
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/tiann/KernelSU.git ksu
+          version=$((30000 + $(git -C ksu rev-list --count HEAD)))
+          echo "KernelSU version: $version  (HEAD $(git -C ksu rev-parse --short HEAD))"
+          if [ "$version" -lt 32513 ]; then
+            echo "::error::version $version < MINIMAL_SUPPORTED_KERNEL 32513"
+            exit 1
+          fi
+          echo "KSU_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build the module inside the DDK image
+        run: |
+          set -o pipefail
+          docker run --rm \
+            -v "$PWD:/workspace" \
+            -w /workspace \
+            -e KERNEL_RELEASE='${{ inputs.kernel_release }}' \
+            "$DDK_IMAGE" \
+            bash /workspace/scripts/build-ddk-module.sh /workspace/ksu \
+            2>&1 | tee build.log
+          sudo chown -R "$(id -u):$(id -g)" ksu
+
+      # 这两条都是与目标内核的加载期契约，写错了不会在构建时失败，
+      # 只会在设备上崩。所以必须在这里挡住。
+      - name: Verify load-time contracts
+        run: |
+          set -euo pipefail
+          ko=ksu/kernel/kernelsu.ko
+          test -s "$ko"
+
+          actual=$(strings -a "$ko" | grep -m1 '^vermagic=')
+          expected='vermagic=${{ inputs.kernel_release }} SMP preempt mod_unload modversions aarch64'
+          echo "actual:   $actual"
+          echo "expected: $expected"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::vermagic 不匹配"
+            exit 1
+          fi
+
+          size=$(readelf -SW "$ko" | sed 's/^ *\[[ 0-9]*\] *//' | awk '$1 == "__versions" { print $5 }')
+          echo "__versions size: 0x${size:-missing}"
+          if [ -z "${size:-}" ]; then
+            echo "::error::模块没有 __versions 段"
+            exit 1
+          fi
+          if [ "$((16#$size))" -ne 0 ]; then
+            echo "::error::__versions 非空（0x$size）—— Module.symvers 没清干净，这条模块加载不了"
+            exit 1
+          fi
+
+      - name: Build ksud with the module embedded
+        run: |
+          set -euo pipefail
+          ndk="${ANDROID_NDK_HOME:-}"
+          if [ -z "$ndk" ] && [ -n "${ANDROID_HOME:-}" ]; then
+            ndk=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1)
+          fi
+          if [ -z "$ndk" ] || [ ! -d "$ndk" ]; then
+            echo "::error::找不到 NDK（ANDROID_NDK_HOME / ANDROID_HOME/ndk 都为空）"
+            exit 1
+          fi
+          echo "ndk = $ndk"
+
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          clang=$(ls "$bin"/aarch64-linux-android*-clang 2>/dev/null | sort -V | tail -1)
+          if [ -z "$clang" ]; then
+            echo "::error::NDK 里没有 aarch64 clang"
+            exit 1
+          fi
+          api=$(basename "$clang" | sed 's/aarch64-linux-android\([0-9]*\)-clang/\1/')
+          echo "clang = $clang  (api $api)"
+
+          # 只去调试段：符号表是 late-load 重定位要用的，不能 strip 掉
+          "$bin/llvm-strip" --strip-debug ksu/kernel/kernelsu.ko
+
+          # ksud 编译期扫描 bin/aarch64/*_kernelsu.ko 并内嵌，运行期按 KMI 选
+          cp ksu/kernel/kernelsu.ko "ksu/userspace/ksud/bin/aarch64/${KMI}_kernelsu.ko"
+          ls -l "ksu/userspace/ksud/bin/aarch64/"
+
+          rustup target add aarch64-linux-android
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$clang"
+          export CC_aarch64_linux_android="$clang"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          export LIBCLANG_PATH="$ndk/toolchains/llvm/prebuilt/linux-x86_64/lib"
+          # ksud 的 build.rs 用 bindgen 处理 src/ksu_uapi.h；不显式给 target 和
+          # sysroot，libclang 会去解析 runner 自己的 /usr/include 然后死于
+          # 找不到 asm/ioctl.h
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=aarch64-linux-android${api} --sysroot=$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+
+          cargo build --release --target aarch64-linux-android -p ksud \
+            --manifest-path ksu/Cargo.toml
+
+      - name: Check that ksud really carries the module
+        run: |
+          set -euo pipefail
+          ksud=ksu/target/aarch64-linux-android/release/ksud
+          test -s "$ksud"
+          # 内嵌的是同一个模块：vermagic 串应当能在 ksud 里找到
+          if ! strings -a "$ksud" | grep -qF '${{ inputs.kernel_release }}'; then
+            echo "::error::ksud 里找不到目标 release 串，模块可能没被内嵌"
+            exit 1
+          fi
+          echo "ksud 携带目标模块 ✓"
+
+      - name: Collect
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp ksu/target/aarch64-linux-android/release/ksud dist/ksud-miro
+          cp ksu/kernel/kernelsu.ko dist/kernelsu-miro.ko
+          ( cd dist && sha256sum * > SHA256SUMS )
+          cat dist/SHA256SUMS
+          {
+            echo '### 产物'
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+            echo "KernelSU version: $KSU_VERSION"
+            echo "kernel release:   ${{ inputs.kernel_release }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: miro-kernelsu
+          path: dist/*
