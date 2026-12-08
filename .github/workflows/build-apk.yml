@@ -63,7 +63,6 @@ jobs:
             --min-sdk-version 31 --target-sdk-version 35
 
           echo "== 塞入 classes.dex =="
-          ( cd out/base && true ) 2>/dev/null || true
           cp out/dex/classes.dex out/classes.dex
           ( cd out && zip -q -u base.apk classes.dex )
 

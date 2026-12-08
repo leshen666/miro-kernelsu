@@ -3,7 +3,6 @@ package com.miro.roottest;
 import android.app.Activity;
 import android.graphics.Color;
 import android.os.Bundle;
-import android.os.Process;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -34,7 +33,7 @@ public class MainActivity extends Activity {
         out.setTextSize(13f);
         out.setPadding(48, 140, 48, 48);
         out.setTextColor(Color.BLACK);
-        out.setText("uid=" + Process.myUid() + "\n签名=" + signatureHint() + "\n\n请求 root 中，请注意屏幕…\n");
+        out.setText("uid=" + android.os.Process.myUid() + "\n签名=" + signatureHint() + "\n\n请求 root 中，请注意屏幕…\n");
 
         ScrollView sv = new ScrollView(this);
         sv.addView(out);
@@ -55,7 +54,7 @@ public class MainActivity extends Activity {
 
     private void askRoot() {
         StringBuilder sb = new StringBuilder();
-        sb.append("uid      = ").append(Process.myUid()).append('\n');
+        sb.append("uid      = ").append(android.os.Process.myUid()).append('\n');
         sb.append("package  = ").append(getPackageName()).append("\n\n");
 
         // 两种调用方式都试：绝对路径，以及走 PATH 的 su
