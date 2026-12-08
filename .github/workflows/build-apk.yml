@@ -94,7 +94,7 @@ jobs:
         run: |
           mkdir -p dist
           cp out/roottest.apk dist/roottest.apk
-          ( cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS )
+          ( cd dist && sha256sum roottest.apk > SHA256SUMS && cat SHA256SUMS )
 
       - uses: actions/upload-artifact@v4
         with:
