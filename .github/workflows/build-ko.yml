@@ -11,6 +11,8 @@ name: build kernelsu for miro
 # 为什么必须清空 Module.symvers：见 scripts/build-ddk-module.sh 文件头。
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       kernel_release:
@@ -21,6 +23,9 @@ on:
 env:
   KMI: android15-6.6
   DDK_IMAGE: ghcr.io/ylarod/ddk-min:android15-6.6-20260313
+  # push 事件下 inputs 不存在，所以默认值放在这里；
+  # workflow_dispatch 用输入覆盖它。
+  KERNEL_RELEASE: ${{ inputs.kernel_release || '6.6.118-android15-8-gf72a02f47f4b-abogki551678766-4k' }}
 
 permissions:
   contents: read
@@ -49,10 +54,11 @@ jobs:
       - name: Build the module inside the DDK image
         run: |
           set -o pipefail
+          echo "kernel release: $KERNEL_RELEASE"
           docker run --rm \
             -v "$PWD:/workspace" \
             -w /workspace \
-            -e KERNEL_RELEASE='${{ inputs.kernel_release }}' \
+            -e KERNEL_RELEASE="$KERNEL_RELEASE" \
             "$DDK_IMAGE" \
             bash /workspace/scripts/build-ddk-module.sh /workspace/ksu \
             2>&1 | tee build.log
@@ -67,7 +73,7 @@ jobs:
           test -s "$ko"
 
           actual=$(strings -a "$ko" | grep -m1 '^vermagic=')
-          expected='vermagic=${{ inputs.kernel_release }} SMP preempt mod_unload modversions aarch64'
+          expected="vermagic=$KERNEL_RELEASE SMP preempt mod_unload modversions aarch64"
           echo "actual:   $actual"
           echo "expected: $expected"
           if [ "$actual" != "$expected" ]; then
@@ -134,7 +140,7 @@ jobs:
           ksud=ksu/target/aarch64-linux-android/release/ksud
           test -s "$ksud"
           # 内嵌的是同一个模块：vermagic 串应当能在 ksud 里找到
-          if ! strings -a "$ksud" | grep -qF '${{ inputs.kernel_release }}'; then
+          if ! strings -a "$ksud" | grep -qF "$KERNEL_RELEASE"; then
             echo "::error::ksud 里找不到目标 release 串，模块可能没被内嵌"
             exit 1
           fi
@@ -154,7 +160,7 @@ jobs:
             cat dist/SHA256SUMS
             echo '```'
             echo "KernelSU version: $KSU_VERSION"
-            echo "kernel release:   ${{ inputs.kernel_release }}"
+            echo "kernel release:   $KERNEL_RELEASE"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
