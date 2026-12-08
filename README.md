@@ -47,30 +47,53 @@ __versions size: 0
 | `kernelsu-miro.ko` | 模块本体，仅供审计/备用（实际加载的是 ksud 内嵌那份） |
 | `SHA256SUMS` | 校验 |
 
-## 拿到之后
+## 拿到之后（2026-12-08 本机实测通过）
 
 ```powershell
 $adb = 'C:\platform-tools\adb.exe'
 $S  = 'd6bc2392'
 
-# 1. 用 khleak 拿 root 并确认 SELinux 是 Permissive
+# 1. 推 ksud
+& $adb -s $S push ksud-miro /data/local/tmp/ksud-miro
+& $adb -s $S shell 'chmod 755 /data/local/tmp/ksud-miro'
+
+# 2. 用 khleak 拿 root
 & $adb -s $S shell '/data/local/tmp/khleak root --daemon'
-& $adb -s $S shell '/data/local/tmp/khleak su -c getenforce'      # 必须是 Permissive
 
-# 2. 推 ksud
-& $adb -s $S push ksud-miro /data/local/tmp/ksud
-& $adb -s $S shell 'chmod 755 /data/local/tmp/ksud'
+# 3. 加载 —— 必须带 --kmi 和 --allow-shell，而且必须跑两次
+& $adb -s $S shell '/data/local/tmp/khleak su -c "/data/local/tmp/ksud-miro late-load --kmi android15-6.6 --allow-shell"'
+& $adb -s $S shell '/data/local/tmp/khleak su -c "/data/local/tmp/ksud-miro late-load --kmi android15-6.6 --allow-shell"'
 
-# 3. 加载
-& $adb -s $S shell '/data/local/tmp/khleak su -c "/data/local/tmp/ksud late-load > /data/local/tmp/ksud.log 2>&1"'
-& $adb -s $S shell 'cat /data/local/tmp/ksud.log'
-
-# 4. 判定（只有这一条算数）
-& $adb -s $S shell 'ls -d /sys/module/kernelsu && echo LOADED'
-& $adb -s $S shell 'su -c id'
+# 4. 判定
+& $adb -s $S shell 'grep kernelsu /proc/modules'   # 应有 Live 条目
+& $adb -s $S shell 'su -c id'                      # 应为 uid=0 context=u:r:ksu:s0
 ```
 
-**判定标准只有一个：`/sys/module/kernelsu` 存在。** `/proc/modules` 里有条目但 sysfs 没有，就是半加载（本次已踩过）。
+### 五个必须知道的坑（都是实测踩出来的）
+
+| # | 坑 | 说明 |
+|---|---|---|
+| 1 | **`--kmi android15-6.6` 不能省** | 自动探测在这台机器上失败（ksud 内部 `Parse KMI from modules failed`）。不传时它静默返回 0 但什么都不做 |
+| 2 | **必须跑两次** | 第一次是无害 no-op，第二次才真的 `init_module`。两次之间不用重启 |
+| 3 | **`--allow-shell` 必须在加载时给** | 模块进内存后补不了。没有它，`adb shell` 拿不到 root，`/system/bin/su` 也不会出现 |
+| 4 | **加载成功后 SELinux 立刻回 Enforcing** | 日志 `KernelSU: Permissive SELinux, enforcing`。这是 KSU 主动行为，不是故障；但 khleak 的 `unlabeled` root 会同时失效，所以两次加载要放在同一个 root 会话里 |
+| 5 | **不要用 `ksud unload`** | 实测直接崩设备（`Unable to stop service 'zygote_next'`）。要换参数只能重启 |
+
+### 判定标准
+
+**不是** `/sys/module/kernelsu` —— KSU 会把自己从 sysfs 隐藏。正确的三条：
+
+```
+grep kernelsu /proc/modules   → kernelsu 192512 0 - Live 0x...
+su -c id                      → uid=0(root) context=u:r:ksu:s0
+dmesg | grep KernelSU         → registered syscall hook / feature: su_compat / observer init done
+```
+
+`context=u:r:ksu:s0` 是关键。看到 `u:object_r:unlabeled:s0` 那是 khleak 的残缺 cred，不是 KSU 的 root。
+
+### 不持久
+
+LKM 不跨重启，每次开机都要重跑第 2、3 步。`/data/adb/ksu` 那套用户态是持久的，不用重装。
 
 ## 失败怎么办
 
