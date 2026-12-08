@@ -315,6 +315,12 @@ if ($mods -match 'kernelsu\s+\d+') {
     exit 5
 }
 
+# 内核把 /system/bin/su 重定向到 /data/adb/ksud。那份用户态必须和内核同版本，
+# 否则 App 请求 root 会在 ksud<->内核 握手阶段被静默拒绝（无弹窗、直接 ENOENT）。
+# 只更新 /data/local/tmp 里的 ksud 是不够的，必须 install 一次同步过去。
+Step '同步用户态'
+$instOut = ((& $adb -s $serial shell "su -c '$RemoteKsud install'" 2>&1) -join ' ')
+Ok '用户态已同步（/data/adb/ksud 与内核同版本）'
 # ---------------------------------------------------------------- 验证
 
 Step '验证 root'
