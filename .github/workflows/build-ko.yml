@@ -42,7 +42,11 @@ jobs:
       - name: Clone KernelSU
         run: |
           set -euo pipefail
-          git clone --filter=blob:none https://github.com/tiann/KernelSU.git ksu
+          # 固定在 v3.3.1 标签：内核模块报告的 KSU_VERSION 会等于官方管理器 APK
+          # 的版本号(32680)。不固定就会拉到 main HEAD，版本比管理器高，管理器
+          # 会显示「需要更新管理器」并拒绝注册为 su 请求的接收方 —— 结果就是
+          # App 请求 root 时被静默拒绝、永远不弹窗。
+          git clone --filter=blob:none --branch v3.3.1 https://github.com/tiann/KernelSU.git ksu
           version=$((30000 + $(git -C ksu rev-list --count HEAD)))
           echo "KernelSU version: $version  (HEAD $(git -C ksu rev-parse --short HEAD))"
           if [ "$version" -lt 32513 ]; then
