@@ -344,6 +344,21 @@ if ($suOut -match 'u:r:ksu:s0') {
     Warn "context 不是 u:r:ksu:s0，实际: $suOut"
 }
 
+# ---------------------------------------------------------------- 收尾
+
+Step '收尾'
+
+# khleak 会把 /data/local/tmp 改成 0777 —— 那是持久修改，等于给任何 App
+# 留了一个能替换 khleak 的提权入口。clean 会回滚权限并杀掉 rootd。
+# 此时 KSU 的 su 已经能用，rootd 不再需要。
+$cleanOut = ((& $adb -s $serial shell 'su -c "/data/local/tmp/khleak clean"' 2>&1) -join "`n")
+if ($cleanOut -match '环境干净|已完成|完成') {
+    Ok 'khleak 残留已清理，/data/local/tmp 权限已回滚'
+} else {
+    Warn 'khleak clean 没有明确成功，可手动执行： adb shell su -c "/data/local/tmp/khleak clean"'
+}
+& $adb -s $serial shell "rm -f $LoadScriptPath $RootLog" 2>&1 | Out-Null
+
 Write-Host ''
 Write-Host '========================================' -ForegroundColor Green
 Write-Host '  KernelSU 已就绪' -ForegroundColor Green
