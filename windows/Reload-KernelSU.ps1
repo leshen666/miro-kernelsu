@@ -317,10 +317,18 @@ if ($mods -match 'kernelsu\s+\d+') {
 
 # 内核把 /system/bin/su 重定向到 /data/adb/ksud。那份用户态必须和内核同版本，
 # 否则 App 请求 root 会在 ksud<->内核 握手阶段被静默拒绝（无弹窗、直接 ENOENT）。
-# 只更新 /data/local/tmp 里的 ksud 是不够的，必须 install 一次同步过去。
-Step '同步用户态'
-$instOut = ((& $adb -s $serial shell "su -c '$RemoteKsud install'" 2>&1) -join ' ')
-Ok '用户态已同步（/data/adb/ksud 与内核同版本）'
+#
+# 但是 ksud install 会重建 /data/adb/ksu，把已授权的 App 白名单清空 ——
+# 所以只在版本确实不一致时才跑，不能每次无条件同步。
+Step '检查用户态版本'
+$adminSize = ((& $adb -s $serial shell "stat -c %s /data/adb/ksud 2>/dev/null" 2>&1) -join '').Trim()
+if ($adminSize -eq "$localSize") {
+    Ok "用户态已与内核同版本（$localSize 字节），跳过 install"
+} else {
+    Warn "用户态版本不符（$adminSize vs $localSize），需要 install 同步"
+    $instOut = ((& $adb -s $serial shell "su -c '$RemoteKsud install'" 2>&1) -join ' ')
+    Ok '用户态已同步；注意：已授权的 App 会被重置，需要在管理器里重新打勾'
+}
 # ---------------------------------------------------------------- 验证
 
 Step '验证 root'
