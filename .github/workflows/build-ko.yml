@@ -150,17 +150,32 @@ jobs:
           cargo build --release --target aarch64-linux-android -p ksud \
             --manifest-path ksu/Cargo.toml
 
-      - name: Check that ksud really carries the module
+      - name: Check the staged module and ksud
         run: |
           set -euo pipefail
           ksud=ksu/target/aarch64-linux-android/release/ksud
+          staged="ksu/userspace/ksud/bin/aarch64/${KMI}_kernelsu.ko"
           test -s "$ksud"
-          # 内嵌的是同一个模块：vermagic 串应当能在 ksud 里找到
-          if ! strings -a "$ksud" | grep -qF "$KERNEL_RELEASE"; then
-            echo "::error::ksud 里找不到目标 release 串，模块可能没被内嵌"
+          test -s "$staged"
+
+          # ksud 用 include_flate 在编译期压缩内嵌模块，二进制里不会有明文
+          # vermagic 串 —— 所以只能校验"被内嵌的那个文件"确实是本次编出来的模块。
+          a=$(sha256sum ksu/kernel/kernelsu.ko | cut -d' ' -f1)
+          b=$(sha256sum "$staged" | cut -d' ' -f1)
+          echo "built  module: $a"
+          echo "staged module: $b"
+          if [ "$a" != "$b" ]; then
+            echo "::error::暂存进 ksud 的模块不是本次构建产物"
             exit 1
           fi
-          echo "ksud 携带目标模块 ✓"
+
+          sz=$(stat -c%s "$ksud")
+          echo "ksud size: $sz  module size: $(stat -c%s "$staged")"
+          if [ "$sz" -lt 3000000 ]; then
+            echo "::error::ksud 只有 $sz 字节，体积异常 —— 模块大概率没被编进去"
+            exit 1
+          fi
+          echo "暂存模块与构建产物一致，ksud 体积正常 ✓"
 
       - name: Collect
         run: |
