@@ -125,7 +125,23 @@ jobs:
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$clang"
           export CC_aarch64_linux_android="$clang"
           export AR_aarch64_linux_android="$bin/llvm-ar"
-          export LIBCLANG_PATH="$ndk/toolchains/llvm/prebuilt/linux-x86_64/lib"
+
+          # NDK 各版本放 libclang.so 的位置不一致（27.3 的 prebuilt/.../lib 里就没有），
+          # 所以不硬编码路径，直接搜；搜不到再退到系统的 LLVM。
+          libclang=$(find "$ndk" -type f -name 'libclang.so*' -print -quit 2>/dev/null || true)
+          if [ -z "$libclang" ]; then
+            echo "NDK 里没有 libclang.so，改找系统 LLVM"
+            libclang=$(find /usr/lib -type f -name 'libclang.so*' -print -quit 2>/dev/null || true)
+          fi
+          if [ -z "$libclang" ]; then
+            echo "::error::找不到 libclang.so，bindgen 无法运行。NDK 内容抽样："
+            find "$ndk" -name 'libclang*' | head -20 || true
+            exit 1
+          fi
+          export LIBCLANG_PATH="$(dirname "$libclang")"
+          echo "LIBCLANG_PATH = $LIBCLANG_PATH"
+          ls -l "$libclang"
+
           # ksud 的 build.rs 用 bindgen 处理 src/ksu_uapi.h；不显式给 target 和
           # sysroot，libclang 会去解析 runner 自己的 /usr/include 然后死于
           # 找不到 asm/ioctl.h
