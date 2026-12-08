@@ -109,3 +109,34 @@ LKM 不跨重启，每次开机都要重跑第 2、3 步。`/data/adb/ksu` 那�
 ## 许可
 
 `scripts/build-ddk-module.sh` 的思路来自 [WitAqua-tools/Root-My-Device-Payloads](https://github.com/WitAqua-tools/Root-My-Device-Payloads)（Apache-2.0）。KernelSU 内核部分 GPL-2.0。本仓库只有构建配置。
+
+## 每次重启后（一键脚本）
+
+windows\ 下两个文件，拷到任意位置都能用（脚本会自动找 ksud-miro 和 khleak）：
+
+| 文件 | 用途 |
+| --- | --- |
+| Reload-KernelSU.bat | 双击运行 |
+| Reload-KernelSU.ps1 | 实际逻辑，也可直接跑 |
+
+`powershell
+.\Reload-KernelSU.bat                 # USB 连接
+.\Reload-KernelSU.ps1 -Pair           # 首次无线配对（只需一次）
+.\Reload-KernelSU.ps1 -Wireless       # 之后每次走 Wi-Fi
+`
+
+脚本会做：找设备 -> 校验内核 -> 推文件 -> khleak 提权 -> late-load 两次 -> 验证 su。
+
+退出码含义：
+
+| 码 | 含义 | 怎么办 |
+| --- | --- | --- |
+| 0 | 成功 | — |
+| 1 | 环境问题（缺 adb/ksud/khleak） | 看提示补文件 |
+| 2 | 没找到设备 | 插线或 -Wireless |
+| 3 | khleak 进入 parked | **硬重启手机**，再跑一次 |
+| 4 | khleak 没命中 | 直接重跑，多试几次 |
+| 5 | 模块没加载 | 重跑一次 |
+| 6 | su 不可用 | 重跑；仍不行需装 Manager APK |
+
+> 脚本里有内核逐字校验：系统 OTA 后内核变了会直接拒绝，而不是产出一个到设备上才崩的加载。
